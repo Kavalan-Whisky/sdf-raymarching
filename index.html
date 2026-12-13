@@ -1,0 +1,453 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SDF 光線步進遊樂場 — 距離場渲染</title>
+<style>
+:root{--bg:#0d1117;--card:#161b22;--line:#30363d;--tx:#e6edf3;--mut:#9aa7b4;--acc:#58a6ff;--acc2:#f0883e}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--tx);font-family:system-ui,-apple-system,"Segoe UI","Microsoft JhengHei",sans-serif;line-height:1.55}
+main{max-width:980px;margin:0 auto;padding:16px 14px 40px}
+h1{font-size:1.45rem;margin:.2em 0 .1em}
+.sub{color:var(--mut);margin:.1em 0 1em;font-size:.95rem}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px;margin:12px 0}
+canvas#view{width:100%;aspect-ratio:4/3;display:block;background:#05070a;border:1px solid var(--line);border-radius:8px;touch-action:none;cursor:grab}
+canvas#view:active{cursor:grabbing}
+.grid{display:grid;grid-template-columns:1fr;gap:10px 18px}
+@media(min-width:640px){.grid{grid-template-columns:1fr 1fr}}
+label{display:block;font-size:.9rem;color:var(--mut)}
+label b{color:var(--tx);font-weight:600}
+input[type=range]{width:100%;accent-color:var(--acc)}
+select,button{background:#0d1117;color:var(--tx);border:1px solid var(--line);border-radius:8px;padding:8px 10px;font-size:.95rem;width:100%}
+button{cursor:pointer;background:#1c2733}
+button:hover{border-color:var(--acc)}
+.row{display:flex;gap:8px;flex-wrap:wrap}
+.row>*{flex:1 1 140px}
+.chk{display:flex;align-items:center;gap:8px;color:var(--tx);font-size:.95rem;padding:6px 0}
+.chk input{width:18px;height:18px;accent-color:var(--acc)}
+.stats{display:grid;grid-template-columns:repeat(2,1fr);gap:8px}
+@media(min-width:640px){.stats{grid-template-columns:repeat(4,1fr)}}
+.stat{background:#0d1117;border:1px solid var(--line);border-radius:8px;padding:8px 10px}
+.stat .k{font-size:.78rem;color:var(--mut)}
+.stat .v{font-size:1.15rem;font-variant-numeric:tabular-nums}
+h2{font-size:1.1rem;margin:.2em 0 .5em}
+p,li{font-size:.93rem}
+.mut{color:var(--mut)}
+code{background:#0d1117;border:1px solid var(--line);border-radius:4px;padding:0 4px;font-size:.88em}
+footer{color:var(--mut);font-size:.82rem;border-top:1px solid var(--line);margin-top:20px;padding-top:12px}
+</style>
+</head>
+<body>
+<main>
+<h1>SDF 光線步進遊樂場</h1>
+<p class="sub">場景裡沒有任何三角形：每個形狀都是一個「有號距離函數」（signed distance function）。光線沿著距離場一步步前進（sphere tracing），步長就是到最近表面的距離。拖曳畫面可繞行場景。</p>
+
+<div class="card">
+<canvas id="view" width="640" height="480" aria-label="SDF 光線步進渲染畫面"></canvas>
+<div class="stats" style="margin-top:10px">
+<div class="stat"><div class="k">每幀耗時（ms）</div><div class="v" id="stMs">–</div></div>
+<div class="stat"><div class="k">平均步進次數 / 像素</div><div class="v" id="stSteps">–</div></div>
+<div class="stat"><div class="k">最高步進次數</div><div class="v" id="stMax">–</div></div>
+<div class="stat"><div class="k">內部解析度</div><div class="v" id="stRes">–</div></div>
+</div>
+<p class="mut" id="status" style="margin:.6em 0 0"></p>
+</div>
+
+<div class="card">
+<h2>場景參數</h2>
+<div class="grid">
+<label><b>檢視模式</b>
+<select id="selMode">
+<option value="color">彩色著色</option>
+<option value="heatmap">步進次數熱力圖</option>
+<option value="normal">法線圖</option>
+<option value="depth">深度圖</option>
+</select></label>
+<label><b>解析度倍率</b> <span id="vScale"></span>
+<input type="range" id="rngScale" min="0.2" max="1" step="0.05" value="0.45"></label>
+<label><b>平滑混合 smin 強度 k</b> <span id="vBlend"></span>
+<input type="range" id="rngBlend" min="0" max="1.2" step="0.02" value="0.45"></label>
+<label><b>球半徑</b> <span id="vSphere"></span>
+<input type="range" id="rngSphere" min="0.3" max="1.1" step="0.02" value="0.72"></label>
+<label><b>圓環主半徑</b> <span id="vTorus"></span>
+<input type="range" id="rngTorus" min="0.4" max="1.2" step="0.02" value="0.78"></label>
+<label><b>重複間距（小球陣列）</b> <span id="vRepeat"></span>
+<input type="range" id="rngRepeat" min="0.5" max="1.6" step="0.05" value="0.9"></label>
+<label><b>光源方位角</b> <span id="vLight"></span>
+<input type="range" id="rngLight" min="-180" max="180" step="1" value="50"></label>
+<label><b>軟陰影柔和度</b> <span id="vShadow"></span>
+<input type="range" id="rngShadow" min="2" max="64" step="1" value="16"></label>
+<label><b>環境遮蔽 AO 強度</b> <span id="vAo"></span>
+<input type="range" id="rngAo" min="0" max="1.5" step="0.05" value="0.8"></label>
+<label><b>最大步進次數（品質）</b> <span id="vSteps"></span>
+<input type="range" id="rngSteps" min="24" max="160" step="4" value="96"></label>
+</div>
+<div class="row" style="margin-top:6px">
+<label class="chk"><input type="checkbox" id="chkRepeat" checked> 空間重複（小球陣列）</label>
+<label class="chk"><input type="checkbox" id="chkShadow" checked> 軟陰影</label>
+<label class="chk"><input type="checkbox" id="chkSpin" checked> 自動繞行</label>
+</div>
+<div class="row">
+<button id="btnReset" type="button">重置視角</button>
+<button id="btnPause" type="button">暫停</button>
+</div>
+</div>
+
+<div class="card">
+<h2>原理</h2>
+<ul>
+<li><b>SDF</b>：<code>d(p)</code> 回傳點 p 到表面的距離，物體內為負、外為正。球是 <code>|p|−r</code>；方盒、圓環、膠囊各有解析公式。</li>
+<li><b>光線步進（sphere tracing）</b>：沿光線每次前進 <code>d(p)</code>——因為半徑 d 的球內保證沒有表面，所以永遠不會穿過物體。d 小於門檻即命中。</li>
+<li><b>平滑最小值 smin</b>：用多項式把兩個距離場「融化」在一起，形狀像黏土般連接，k 控制融合範圍。</li>
+<li><b>空間重複</b>：把座標取模（mod）摺疊回一個格子，一個小球就變成無限陣列，成本不變。</li>
+<li><b>法線估計</b>：在命中點周圍取樣距離場的梯度（四面體取樣法），梯度方向即表面法線。</li>
+<li><b>軟陰影與 AO</b>：朝光源步進時記錄「擦過」物體的程度估計半影；沿法線往外取樣距離估計環境遮蔽。</li>
+<li><b>熱力圖模式</b>：顏色代表該像素步進了幾步——越靠近輪廓與掠射角度，步數越多，這是 sphere tracing 的成本地圖。</li>
+</ul>
+<h2>誠實標示的簡化與近似</h2>
+<ul>
+<li>smin 融合後與空間重複後的場<b>不再是精確距離</b>（可能高估），所以步長乘了 0.85 的保守係數避免穿透；這是近似，不是嚴格保證。</li>
+<li>軟陰影與 AO 用的是 Inigo Quilez 的經驗公式，屬<b>視覺近似</b>，不是物理正確的半影或全域光照。</li>
+<li>法線以有限差分梯度估計，門檻與取樣間距會影響銳利邊緣（方盒的稜角會略微圓滑）。</li>
+<li>為求即時，內部解析度刻意偏低並以最近鄰放大；沒有抗鋸齒，輪廓鋸齒是逐像素取樣的真實結果。</li>
+<li>重複陣列在場景邊界用距離截斷（只在主體附近顯示），不是真正的無限延伸。</li>
+</ul>
+</div>
+
+<footer>免責聲明：本頁為教育與資訊用途的互動示範，所有渲染皆在本機瀏覽器以 JavaScript 計算，未使用任何外部資源。距離場、陰影與遮蔽皆含文中標示的近似，效能數字依裝置而異。內容僅供學習參考，不構成任何專業建議。</footer>
+</main>
+
+<script>
+"use strict";
+/* ================= 向量 ================= */
+const V={
+ add:(a,b)=>[a[0]+b[0],a[1]+b[1],a[2]+b[2]],
+ sub:(a,b)=>[a[0]-b[0],a[1]-b[1],a[2]-b[2]],
+ scale:(a,s)=>[a[0]*s,a[1]*s,a[2]*s],
+ dot:(a,b)=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2],
+ cross:(a,b)=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]],
+ len:a=>Math.hypot(a[0],a[1],a[2]),
+ norm:a=>{const l=Math.hypot(a[0],a[1],a[2])||1;return[a[0]/l,a[1]/l,a[2]/l];}
+};
+const clamp=(x,a,b)=>Math.max(a,Math.min(b,x));
+
+/* ================= SDF 基本形狀（精確距離） ================= */
+function sdSphere(p,r){return V.len(p)-r;}
+function sdBox(p,b){
+ const q=[Math.abs(p[0])-b[0],Math.abs(p[1])-b[1],Math.abs(p[2])-b[2]];
+ const outside=V.len([Math.max(q[0],0),Math.max(q[1],0),Math.max(q[2],0)]);
+ const inside=Math.min(Math.max(q[0],Math.max(q[1],q[2])),0);
+ return outside+inside;
+}
+function sdTorus(p,R,r){ /* 圓環躺在 XZ 平面，軸為 Y */
+ const qx=Math.hypot(p[0],p[2])-R;
+ return Math.hypot(qx,p[1])-r;
+}
+function sdCapsule(p,a,b,r){
+ const pa=V.sub(p,a),ba=V.sub(b,a);
+ const h=clamp(V.dot(pa,ba)/V.dot(ba,ba),0,1);
+ return V.len(V.sub(pa,V.scale(ba,h)))-r;
+}
+function sdPlane(p,y){return p[1]-y;}
+
+/* ================= 運算子 ================= */
+function smin(a,b,k){ /* 多項式平滑最小值（iq） */
+ if(k<=1e-6)return Math.min(a,b);
+ const h=clamp(0.5+0.5*(b-a)/k,0,1);
+ return b*(1-h)+a*h-k*h*(1-h);
+}
+function smax(a,b,k){return -smin(-a,-b,k);}
+function opRepeat(p,c){ /* 把座標摺疊進邊長 c 的格子（XZ 平面） */
+ const fold=(x)=>((x%c)+c)%c-c/2;
+ return[fold(p[0]),p[1],fold(p[2])];
+}
+
+/* ================= 場景 =================
+   params: {blend, sphereR, torusR, repeat, repeatSpacing, only}
+   回傳 [距離, 材質編號]；only 可指定單一形狀（測試用） */
+const MATERIALS=[
+ [0.85,0.45,0.30], /* 0 球：陶土橘 */
+ [0.30,0.60,0.90], /* 1 方盒：藍 */
+ [0.40,0.85,0.55], /* 2 圓環：綠 */
+ [0.90,0.75,0.35], /* 3 膠囊：黃 */
+ [0.72,0.72,0.75], /* 4 地面：灰 */
+ [0.80,0.45,0.90]  /* 5 重複小球：紫 */
+];
+function defaultParams(){
+ return{blend:0.45,sphereR:0.72,torusR:0.78,repeat:true,repeatSpacing:0.9,only:null,_full:true};
+}
+function sceneSDF(p,params){
+ const P=params&&params._full?params:Object.assign(defaultParams(),params||{});
+ if(P.only==="sphere")return[sdSphere(p,P.sphereR),0];
+ if(P.only==="box")return[sdBox(p,[0.6,0.6,0.6]),1];
+ if(P.only==="torus")return[sdTorus(p,P.torusR,0.28),2];
+ if(P.only==="capsule")return[sdCapsule(p,[0,-0.6,0],[0,0.6,0],0.3),3];
+
+ /* 以下為與上方 sd* 公式等價的純量展開（熱路徑，避免陣列配置） */
+ const px=p[0],py=p[1],pz=p[2];
+ const dGround=py+1.0;
+ const dSphere=Math.hypot(px+0.85,py-0.05,pz-0.1)-P.sphereR;
+ const qx=Math.abs(px-0.95)-0.55,qy=Math.abs(py+0.35)-0.55,qz=Math.abs(pz+0.25)-0.55;
+ const dBox=Math.hypot(Math.max(qx,0),Math.max(qy,0),Math.max(qz,0))+
+  Math.min(Math.max(qx,Math.max(qy,qz)),0);
+ /* 立起來的圓環：sdTorus([x-0.15, z+0.55, y-0.75]) 的展開 */
+ const dTorus=Math.hypot(Math.hypot(px-0.15,py-0.75)-P.torusR,pz+0.55)-0.26;
+ /* 膠囊 [1.15,0.15,0.75]→[0.55,0.95,0.75]，r=0.24 */
+ const bax=-0.6,bay=0.8;
+ const ch=clamp(((px-1.15)*bax+(py-0.15)*bay)/(bax*bax+bay*bay),0,1);
+ const dCapsule=Math.hypot(px-1.15-bax*ch,py-0.15-bay*ch,pz-0.75)-0.24;
+
+ /* 主體群以 smin 融合；材質取最近者（融合區顏色為近似） */
+ let d=smin(dSphere,dBox,P.blend);
+ d=smin(d,dTorus,P.blend*0.8);
+ d=smin(d,dCapsule,P.blend*0.7);
+ let mat=0,mind=dSphere;
+ if(dBox<mind){mind=dBox;mat=1;}
+ if(dTorus<mind){mind=dTorus;mat=2;}
+ if(dCapsule<mind){mind=dCapsule;mat=3;}
+
+ if(P.repeat){
+  const c=P.repeatSpacing;
+  const fx=((px%c)+c)%c-c/2,fz=(((pz-1.55)%c)+c)%c-c/2;
+  let dRep=Math.hypot(fx,py+0.78,fz)-0.16;
+  /* 只在主體前方一帶顯示：與大球取交集截斷（近似邊界） */
+  dRep=smax(dRep,Math.hypot(px,py+0.78,pz-1.55)-2.3,0.25);
+  if(dRep<d){d=dRep;mat=5;}
+ }
+ if(dGround<d){d=dGround;mat=4;}
+ return[d,mat];
+}
+function estimateNormal(p,params,eps){
+ eps=eps||0.0015;
+ /* 四面體取樣：4 次場評估估計梯度 */
+ const k1=[1,-1,-1],k2=[-1,-1,1],k3=[-1,1,-1],k4=[1,1,1];
+ const s=(k)=>sceneSDF(V.add(p,V.scale(k,eps)),params)[0];
+ return V.norm(V.add(
+  V.add(V.scale(k1,s(k1)),V.scale(k2,s(k2))),
+  V.add(V.scale(k3,s(k3)),V.scale(k4,s(k4)))));
+}
+
+/* ================= 光線步進 ================= */
+function raymarch(ro,rd,params,opts){
+ opts=opts||{};
+ const maxSteps=opts.maxSteps||96;
+ const maxDist=opts.maxDist||30;
+ const eps=opts.eps||0.0012;
+ const stepFactor=opts.stepFactor!==undefined?opts.stepFactor:0.85;
+ let t=opts.t0||0,mat=-1;
+ for(let i=0;i<maxSteps;i++){
+  const p=V.add(ro,V.scale(rd,t));
+  const res=sceneSDF(p,params);
+  mat=res[1];
+  if(res[0]<eps*Math.max(1,t*0.6))return{hit:true,t,steps:i+1,mat,point:p};
+  t+=res[0]*stepFactor;
+  if(t>maxDist)return{hit:false,t,steps:i+1,mat:-1,point:null};
+ }
+ return{hit:false,t,steps:maxSteps,mat:-1,point:null};
+}
+function softShadow(ro,rd,params,opts){
+ opts=opts||{};
+ const k=opts.k!==undefined?opts.k:16;      /* 越大陰影越硬 */
+ const maxDist=opts.maxDist||12;
+ let res=1,t=0.03,ph=1e10;
+ for(let i=0;i<48&&t<maxDist;i++){
+  const h=sceneSDF(V.add(ro,V.scale(rd,t)),params)[0];
+  if(h<0.0012)return 0;
+  const y=h*h/(2*ph);
+  const d=Math.sqrt(Math.max(0,h*h-y*y));
+  res=Math.min(res,k*d/Math.max(1e-6,t-y));
+  ph=h;
+  t+=clamp(h,0.02,0.35);
+ }
+ return clamp(res,0,1);
+}
+function calcAO(p,n,params,strength){
+ strength=strength===undefined?0.8:strength;
+ let occ=0,sca=1;
+ for(let i=0;i<5;i++){
+  const h=0.01+0.12*i/4;
+  const d=sceneSDF(V.add(p,V.scale(n,h)),params)[0];
+  occ+=(h-d)*sca;
+  sca*=0.75;
+ }
+ return clamp(1-strength*occ,0,1);
+}
+
+/* ================= 渲染到緩衝（純函數，可測） ================= */
+function heatColor(t){ /* 藍→青→綠→黃→紅 */
+ t=clamp(t,0,1);
+ const stops=[[0.1,0.2,0.9],[0.1,0.8,0.9],[0.2,0.9,0.3],[0.95,0.85,0.2],[0.95,0.25,0.15]];
+ const x=t*(stops.length-1),i=Math.min(stops.length-2,Math.floor(x)),f=x-i;
+ return[0,1,2].map(ch=>stops[i][ch]*(1-f)+stops[i+1][ch]*f);
+}
+function renderFrame(W,H,opts){
+ opts=opts||{};
+ const params=Object.assign(defaultParams(),opts.params||{});
+ const mode=opts.mode||"color";
+ const maxSteps=opts.maxSteps||96;
+ const lightDir=V.norm(opts.lightDir||[0.6,0.85,0.45]);
+ const az=opts.azimuth||0,el=opts.elevation!==undefined?opts.elevation:0.32;
+ const camDist=opts.camDist||5.2;
+ const ro=[Math.sin(az)*Math.cos(el)*camDist,Math.sin(el)*camDist+0.4,Math.cos(az)*Math.cos(el)*camDist];
+ const target=[0,0.05,0];
+ const fwd=V.norm(V.sub(target,ro));
+ const right=V.norm(V.cross(fwd,[0,1,0]));
+ const up=V.cross(right,fwd);
+ const focal=1.6;
+ const data=new Uint8ClampedArray(W*H*4);
+ let totalSteps=0,maxSeen=0,hits=0;
+
+ for(let y=0;y<H;y++){
+  for(let x=0;x<W;x++){
+   const u=(2*(x+0.5)/W-1)*(W/H);
+   const v=1-2*(y+0.5)/H;
+   const rd=V.norm(V.add(V.add(V.scale(right,u),V.scale(up,v)),V.scale(fwd,focal)));
+   const r=raymarch(ro,rd,params,{maxSteps});
+   totalSteps+=r.steps;if(r.steps>maxSeen)maxSeen=r.steps;
+   let rgb;
+   if(mode==="heatmap"){
+    rgb=r.hit?heatColor(r.steps/maxSteps):heatColor(r.steps/maxSteps*0.6);
+   }else if(!r.hit){
+    const t=clamp(0.5+rd[1]*0.9,0,1);
+    rgb=mode==="color"?[0.10+0.25*t,0.16+0.32*t,0.30+0.42*t]:[0.05,0.05,0.08];
+   }else{
+    hits++;
+    const n=estimateNormal(r.point,params);
+    if(mode==="normal"){
+     rgb=[n[0]*0.5+0.5,n[1]*0.5+0.5,n[2]*0.5+0.5];
+    }else if(mode==="depth"){
+     const g=clamp(1-(r.t-2.5)/7,0,1);
+     rgb=[g,g,g];
+    }else{
+     const base=MATERIALS[r.mat]||[0.8,0.8,0.8];
+     const diff=Math.max(0,V.dot(n,lightDir));
+     let shadow=1;
+     if(opts.shadows!==false&&diff>0){
+      shadow=softShadow(V.add(r.point,V.scale(n,0.02)),lightDir,params,{k:opts.shadowK});
+     }
+     const ao=calcAO(r.point,n,params,opts.aoStrength);
+     const viewDir=V.scale(rd,-1);
+     const h=V.norm(V.add(lightDir,viewDir));
+     const spec=0.45*Math.pow(Math.max(0,V.dot(n,h)),42)*shadow;
+     const checker=(r.mat===4&&((Math.floor(r.point[0]*1.6)+Math.floor(r.point[2]*1.6))%2===0))?0.82:1;
+     const amb=0.22*ao;
+     rgb=[0,1,2].map(ch=>clamp(base[ch]*checker*(amb+diff*shadow*ao)+spec,0,1));
+    }
+   }
+   const pi=(y*W+x)*4;
+   data[pi]=rgb[0]*255;data[pi+1]=rgb[1]*255;data[pi+2]=rgb[2]*255;data[pi+3]=255;
+  }
+ }
+ return{data,width:W,height:H,
+  stats:{avgSteps:totalSteps/(W*H),maxSteps:maxSeen,hits,pixels:W*H}};
+}
+
+/* ================= UI ================= */
+const $=id=>document.getElementById(id);
+const state={azimuth:0.5,elevation:0.32,playing:true,dragging:false,lastX:0,lastY:0};
+function readParams(){
+ return{
+  blend:parseFloat($("rngBlend").value),
+  sphereR:parseFloat($("rngSphere").value),
+  torusR:parseFloat($("rngTorus").value),
+  repeat:$("chkRepeat").checked,
+  repeatSpacing:parseFloat($("rngRepeat").value)
+ };
+}
+function draw(){
+ const canvas=$("view");
+ let ctx=null;try{ctx=canvas.getContext("2d");}catch(e){ctx=null;}
+ const scale=parseFloat($("rngScale").value);
+ const W=Math.max(32,Math.round(400*scale)),H=Math.round(W*0.75);
+ const lightAz=parseFloat($("rngLight").value)*Math.PI/180;
+ const t0=(typeof performance!=="undefined"?performance.now():Date.now());
+ const frame=renderFrame(W,H,{
+  params:readParams(),
+  mode:$("selMode").value,
+  maxSteps:parseInt($("rngSteps").value,10),
+  azimuth:state.azimuth,elevation:state.elevation,
+  lightDir:[Math.sin(lightAz),0.85,Math.cos(lightAz)],
+  shadows:$("chkShadow").checked,
+  shadowK:parseFloat($("rngShadow").value),
+  aoStrength:parseFloat($("rngAo").value)
+ });
+ const ms=(typeof performance!=="undefined"?performance.now():Date.now())-t0;
+ if(ctx&&typeof ImageData!=="undefined"){
+  const off=document.createElement("canvas");off.width=W;off.height=H;
+  let octx=null;try{octx=off.getContext("2d");}catch(e){octx=null;}
+  if(octx){
+   octx.putImageData(new ImageData(frame.data,W,H),0,0);
+   ctx.imageSmoothingEnabled=false;
+   ctx.clearRect(0,0,canvas.width,canvas.height);
+   ctx.drawImage(off,0,0,canvas.width,canvas.height);
+  }
+ }
+ $("stMs").textContent=ms.toFixed(1);
+ $("stSteps").textContent=frame.stats.avgSteps.toFixed(1);
+ $("stMax").textContent=frame.stats.maxSteps;
+ $("stRes").textContent=W+"×"+H;
+ $("status").textContent="模式："+$("selMode").selectedOptions[0].textContent+
+  "；命中像素 "+frame.stats.hits.toLocaleString()+" / "+frame.stats.pixels.toLocaleString()+"。";
+ return frame;
+}
+function syncLabels(){
+ $("vScale").textContent="（"+$("rngScale").value+"×）";
+ $("vBlend").textContent="（k="+$("rngBlend").value+"）";
+ $("vSphere").textContent="（"+$("rngSphere").value+"）";
+ $("vTorus").textContent="（"+$("rngTorus").value+"）";
+ $("vRepeat").textContent="（"+$("rngRepeat").value+"）";
+ $("vLight").textContent="（"+$("rngLight").value+"°）";
+ $("vShadow").textContent="（k="+$("rngShadow").value+"）";
+ $("vAo").textContent="（"+$("rngAo").value+"）";
+ $("vSteps").textContent="（"+$("rngSteps").value+" 步）";
+}
+let rafId=null;
+function loop(){
+ if(state.playing&&$("chkSpin").checked&&!state.dragging)state.azimuth+=0.008;
+ draw();
+ if(state.playing&&typeof requestAnimationFrame!=="undefined")
+  rafId=requestAnimationFrame(loop);
+}
+function init(){
+ syncLabels();
+ ["rngScale","rngBlend","rngSphere","rngTorus","rngRepeat","rngLight",
+  "rngShadow","rngAo","rngSteps"].forEach(id=>
+  $(id).addEventListener("input",()=>{syncLabels();draw();}));
+ ["selMode","chkRepeat","chkShadow"].forEach(id=>
+  $(id).addEventListener("change",()=>{draw();}));
+ $("btnReset").addEventListener("click",()=>{
+  state.azimuth=0.5;state.elevation=0.32;draw();
+ });
+ $("btnPause").addEventListener("click",()=>{
+  state.playing=!state.playing;
+  $("btnPause").textContent=state.playing?"暫停":"播放";
+  if(state.playing&&typeof requestAnimationFrame!=="undefined")rafId=requestAnimationFrame(loop);
+  else draw();
+ });
+ const canvas=$("view");
+ canvas.addEventListener("pointerdown",e=>{
+  state.dragging=true;state.lastX=e.clientX;state.lastY=e.clientY;
+ });
+ canvas.addEventListener("pointermove",e=>{
+  if(!state.dragging)return;
+  state.azimuth-=(e.clientX-state.lastX)*0.01;
+  state.elevation=clamp(state.elevation+(e.clientY-state.lastY)*0.01,-0.2,1.2);
+  state.lastX=e.clientX;state.lastY=e.clientY;
+  if(!state.playing)draw();
+ });
+ ["pointerup","pointerleave","pointercancel"].forEach(ev=>
+  canvas.addEventListener(ev,()=>{state.dragging=false;}));
+ draw();
+ if(typeof requestAnimationFrame!=="undefined")rafId=requestAnimationFrame(loop);
+}
+init(); /* script 位於 body 結尾，DOM 已解析完成 */
+
+window.__app={
+ V,clamp,sdSphere,sdBox,sdTorus,sdCapsule,sdPlane,smin,smax,opRepeat,
+ sceneSDF,estimateNormal,raymarch,softShadow,calcAO,heatColor,renderFrame,
+ defaultParams,MATERIALS,state,draw
+};
+</script>
+</body>
+</html>
